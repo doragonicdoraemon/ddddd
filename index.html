@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Breakout DX - Boss Battle</title>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <style>
+        body { background: #0f0f1a; color: #fff; text-align: center; font-family: sans-serif; overflow: hidden; margin: 0; touch-action: none; }
+        canvas { background: #000; display: block; margin: 5px auto; border: 2px solid #00d4ff; max-width: 92%; height: auto; touch-action: none; }
+        .ui { padding: 10px; font-size: 18px; display: flex; justify-content: space-around; }
+        #inputOverlay { 
+            display: none; position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            background: rgba(15, 15, 26, 0.95); border: 2px solid #00d4ff; padding: 20px; border-radius: 15px; z-index: 100; width: 80%;
+        }
+        input { background: #222; border: 1px solid #00d4ff; color: white; padding: 10px; border-radius: 5px; width: 80%; font-size: 16px; margin-bottom: 10px; }
+        button { background: #00d4ff; border: none; color: #000; padding: 10px 20px; border-radius: 5px; font-weight: bold; font-size: 16px; }
+        #rankingBox { background: rgba(0,212,255,0.1); margin: 5px; padding: 10px; border-radius: 10px; font-size: 12px; border: 1px solid #00d4ff; text-align: left; }
+    </style>
+</head>
+<body>
+    <div class="ui">
+        <div style="color:#ff0">STAGE:<span id="stageNum">1</span></div>
+        <span>SCORE:<span id="score">0</span></span>
+    </div>
+    <canvas id="gameCanvas" width="360" height="420"></canvas>
+    <div id="inputOverlay">
+        <h2 style="color:#00d4ff;">GAME OVER</h2>
+        <p>最終スコア: <span id="finalScore">0</span></p>
+        <input type="text" id="playerName" placeholder="なまえ" maxlength="10">
+        <br><button onclick="submitScore()">登録！</button>
+    </div>
+    <div id="rankingBox">🏆 TOP 10<div id="rankingList">読み込み中...</div></div>
+
+<script>
+    const SUPABASE_URL = 'https://vjpuuyarxjvfclhaynjf.supabase.co';
+    const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZqcHV1eWFyeGp2ZmNsaGF5bmpmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Njc1NjMyNjgsImV4cCI6MjA4MzEzOTI2OH0.YKlFSLmdA6s4U8Bq6IvevvgYfG8_Zi_T-N0lYkd_J40';
+    const supabaseClient = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+    const canvas = document.getElementById("gameCanvas");
+    const ctx = canvas.getContext("2d");
+    let score = 0, stage = 1, gameActive = true;
+    let paddleWidth = 80, curPaddleW = 80, paddleX = 140;
+    let ballX = 180, ballY = 300, dx = 3, dy = -3;
+    let bricks = [], items = [], particles = [];
+    
+    // ボス設定
+    let isBossMode = false, bossHP = 0, bossX = 130, bossDX = 2;
+
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    function beep(f, t, d, v) {
+        const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+        o.connect(g); g.connect(audioCtx.destination);
+        o.frequency.value = f; o.type = t; g.gain.value = v;
+        o.start(); g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + d); o.stop(audioCtx.currentTime + d);
+    }
+
+    function initStage() {
+        items = []; bricks = [];
+        isBossMode = (stage % 3 === 0);
+        if (isBossMode) {
+            bossHP = 10 + stage; // ステージが上がるほどボスが硬くなる
+            bossX = 130;
+        } else {
+            for(let c=0; c<5; c++) {
+                bricks[c] = [];
+                for(let r=0; r<5; r++) {
+                    const itm = Math.random() < 0.2 ? (Math.random() < 0.5 ? 'W' : 'S') : null;
+                    bricks[c][r] = { x: c*68+12, y: r*22+50, status: 1, item: itm };
+                }
+            }
+        }
+        ballX = 180; ballY = 300;
+        dx = (3 + stage * 0.3); dy = -dx;
+    }
+
+    function drawItem(item) {
+        ctx.save();
+        ctx.translate(item.x, item.y);
+        if (item.type === 'W') { // Wide: 四角を横に伸ばした形
+            ctx.fillStyle = "#ff0";
+            ctx.fillRect(-10, -5, 20, 10);
+        } else { // Score: 星っぽい形
+            ctx.fillStyle = "#0f0";
+            ctx.beginPath();
+            for(let i=0; i<5; i++) {
+                ctx.lineTo(Math.cos((18+i*72)/180*Math.PI)*10, Math.sin((18+i*72)/180*Math.PI)*10);
+                ctx.lineTo(Math.cos((54+i*72)/180*Math.PI)*5, Math.sin((54+i*72)/180*Math.PI)*5);
+            }
+            ctx.closePath(); ctx.fill();
+        }
+        ctx.restore();
+    }
+
+    function drawBoss() {
+        ctx.fillStyle = "#f00";
+        ctx.fillRect(bossX, 50, 100, 40);
+        ctx.fillStyle = "#fff";
+        ctx.fillText("BOSS HP: " + bossHP, bossX + 25, 45);
+        // ボスの移動
+        bossX += bossDX;
+        if(bossX < 0 || bossX > canvas.width - 100) bossDX *= -1;
+    }
+
+    async function loadRanking() {
+        const { data } = await supabaseClient.from('leaderboard').select('name, score').order('score', { ascending: false }).limit(10);
+        if (data) document.getElementById("rankingList").innerHTML = data.map((d, i) => `<div>${i+1}. ${d.name || '??'} - ${d.score}点</div>`).join("");
+    }
+
+    async function submitScore() {
+        const name = document.getElementById("playerName").value || "ななし";
+        await supabaseClient.from('leaderboard').insert([{ name, score }]);
+        location.reload();
+    }
+
+    canvas.addEventListener("touchmove", (e) => {
+        e.preventDefault();
+        const rect = canvas.getBoundingClientRect();
+        paddleX = (e.touches[0].clientX - rect.left) * (canvas.width / rect.width) - curPaddleW / 2;
+    }, {passive: false});
+
+    function draw() {
+        if(!gameActive) return;
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        if (isBossMode) {
+            drawBoss();
+            // ボスとの衝突判定
+            if(ballY < 90 && ballY > 50 && ballX > bossX && ballX < bossX + 100) {
+                dy *= -1; bossHP--; score += 50;
+                beep(200, 'square', 0.1, 0.2);
+                if(bossHP <= 0) {
+                    stage++; initStage(); alert("BOSS DEFEATED!");
+                }
+            }
+        } else {
+            let remain = 0;
+            bricks.forEach(col => col.forEach(b => {
+                if(b.status === 1) {
+                    ctx.fillStyle = `hsl(${stage * 40}, 70%, 60%)`;
+                    ctx.fillRect(b.x, b.y, 60, 18);
+                    remain++;
+                    if(ballX > b.x && ballX < b.x+60 && ballY > b.y && ballY < b.y+18) {
+                        dy *= -1; b.status = 0; score += 10;
+                        beep(600, 'triangle', 0.05, 0.2);
+                        if(b.item) items.push({ x: b.x+30, y: b.y+10, type: b.item });
+                    }
+                }
+            }));
+            if(remain === 0) { stage++; initStage(); }
+        }
+
+        // アイテム移動・取得
+        items.forEach((it, i) => {
+            it.y += 2; drawItem(it);
+            if(it.y > canvas.height - 20 && it.x > paddleX && it.x < paddleX + curPaddleW) {
+                if(it.type === 'W') { curPaddleW = 130; setTimeout(() => curPaddleW = 80, 8000); }
+                else { score += 100; }
+                beep(800, 'sine', 0.1, 0.5); items.splice(i, 1);
+            }
+        });
+
+        // パドルとボール
+        ctx.fillStyle = "#00d4ff"; ctx.fillRect(paddleX, canvas.height-20, curPaddleW, 10);
+        ctx.beginPath(); ctx.arc(ballX, ballY, 7, 0, Math.PI*2); ctx.fillStyle = "#fff"; ctx.fill();
+
+        if(ballX+dx > canvas.width || ballX+dx < 0) dx *= -1;
+        if(ballY+dy < 0) dy *= -1;
+        else if(ballY+dy > canvas.height-20) {
+            if(ballX > paddleX && ballX < paddleX + curPaddleW) {
+                dy = -Math.abs(dy); dx = 8 * ((ballX - (paddleX + curPaddleW / 2)) / curPaddleW);
+                beep(400, 'sine', 0.05, 0.2);
+            } else if(ballY > canvas.height) {
+                gameActive = false; document.getElementById("finalScore").innerText = score;
+                document.getElementById("inputOverlay").style.display = "block";
+            }
+        }
+        ballX += dx; ballY += dy;
+        document.getElementById("score").innerText = score;
+        document.getElementById("stageNum").innerText = stage;
+        requestAnimationFrame(draw);
+    }
+
+    initStage(); loadRanking(); draw();
+</script>
+</body>
+</html>
